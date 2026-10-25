@@ -1,16 +1,19 @@
 # IPO Allotment Status Bot
 
-[![Version](https://img.shields.io/badge/version-1.3.1-blue.svg)](https://github.com/AbGisHere/IPO-Allotment-Status-Bot/releases/tag/v1.3.1)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](https://github.com/AbGisHere/IPO-Allotment-Status-Bot/tree/v1.4.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Telegram Bot](https://img.shields.io/badge/Telegram-Bot-26A5E4.svg?logo=telegram&logoColor=white)](https://core.telegram.org/bots)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](#requirements)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)](#setup)
 
-A Telegram bot that tells you as soon as an Indian IPO's allotment goes live, and whether you got shares.
+A Telegram bot that reminds you to apply for watched Indian IPOs, tells you when allotment goes live, and checks whether you got shares.
+
+Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 - 📅 **`/upcoming`**: shows the IPO calendar, with each IPO's allotment (BoA) date and registrar
 - 👀 **`/select TONBO`**: works out the registrar and alerts you as soon as allotment goes live
+- 🔔 **Application reminders**: for watched IPOs, a message at 10 AM IST on opening day and at 9 AM IST on closing day
 - 🎉 **Auto status check**: when an allotment goes live, it checks your saved PANs and says whether you got shares
 - 🔍 **`/status TONBO`**: checks allotment for all your saved PANs whenever you ask
 - 💼 **`/portfolio`**: once an IPO's results are in, it moves off `/list` into your portfolio, showing what each PAN got
@@ -54,6 +57,7 @@ To run it in the background on macOS (it auto-starts on login and restarts if it
 ```bash
 ./install_launchd.sh
 # logs:  tail -f bot.log
+# restart after updating: launchctl kickstart -k gui/$(id -u)/com.ipoallotmentbot
 # stop:  launchctl bootout gui/$(id -u)/com.ipoallotmentbot
 ```
 
@@ -63,8 +67,8 @@ Then open your bot in Telegram and send `/start`. **The first chat to do this be
 
 | Command | What it does |
 |---|---|
-| `/upcoming` | Upcoming, open and closed IPOs, with BoA date and registrar |
-| `/select <name>` | Watch an IPO. Matching is fuzzy, so `tonbo`, `TONBO`, `Tonbo Imaging` and small typos like `Tonbo Imagng` all work. |
+| `/upcoming` | Upcoming, open and closed IPOs, with application dates, BoA date and registrar |
+| `/select <name>` | Watch an IPO for application reminders and allotment alerts. Matching is fuzzy, so `tonbo`, `TONBO`, `Tonbo Imaging` and small typos like `Tonbo Imagng` all work. |
 | `/unselect <name>` | Stop watching an IPO |
 | `/list` | Watched IPOs and whether each one is out yet |
 | `/pan <PAN> [label]` | Save a PAN. You can save several, e.g. one per family member. |
@@ -76,8 +80,8 @@ Then open your bot in Telegram and send `/start`. **The first chat to do this be
 | `/check` | Poll the registrars right now |
 | `/all on` / `/all off` | Also alert on every new allotment, not just watched ones |
 | `/notify` | Show which Mac / phone notifications are on |
-| `/notify mac on` / `off` | macOS notification (with sound) when an allotment is out |
-| `/notify phone on` / `off` | Phone push via the free ntfy app. The bot replies with a private topic to subscribe to. |
+| `/notify mac on` / `off` | macOS notifications (with sound) for allotment alerts and application reminders |
+| `/notify phone on` / `off` | Phone pushes for allotment alerts and application reminders via the free ntfy app. The bot replies with a private topic to subscribe to. |
 | `/notify test` | Send a test notification |
 | `/clear` | Delete every message in the chat. Telegram limits bots to messages from the last 48 hours. |
 | `/help` | Show all commands |
@@ -99,12 +103,12 @@ Your allotment
 
 ## Notifications outside Telegram
 
-Telegram already notifies your phone, but you can also get alerts that don't depend on it. Both are off by default, are turned on from the bot, and fire only when an allotment is out.
+Telegram already notifies your phone, but you can also get alerts that don't depend on it. Both are off by default, are turned on from the bot, and receive allotment alerts and application reminders.
 
 - **Mac:** `/notify mac on`. Uses macOS's built-in notifications (`osascript`), so there's nothing to install. If no banner appears, allow notifications for **Script Editor** in System Settings → Notifications.
 - **Phone:** `/notify phone on`, then install [ntfy](https://ntfy.sh) (App Store / Play Store, no account needed) and subscribe to the topic the bot sends you. Anyone who knows the topic name can read its messages, so keep it private. The pushes never include your PAN, only the label you gave it. `/notify phone off` retires the topic.
 
-Each notification has one line per saved PAN, for example:
+Allotment notifications have one line per saved PAN, for example:
 
 ```
 🚨 Allotment out: TONBO IMAGING INDIA LIMITED
@@ -127,6 +131,7 @@ Set these in `.env`, or as environment variables:
 ## How it works
 
 - **Calendar:** IPO names, dates and statuses come from Investorgain's live IPO table. Each IPO's registrar comes from its detail page and is cached in `state.json`.
+- **Application reminders:** every IPO in `/list` with calendar dates gets an opening-day message at **10 AM IST** and a closing-day reminder at **9 AM IST**, regardless of the host's timezone or allotment polling schedule. Dates refresh through the ten-minute calendar cache, including extensions. Existing watched IPOs are included automatically. Raw keywords need an exact calendar name match before reminders are available. Each reminder's delivery is saved in `state.json`, so restarts and reselecting the IPO don't repeat it. If the bot wakes up late, it sends reminders due that same day; it skips past days. The bot must be running and the host awake to deliver on time. These reminders don't track whether you've already applied.
 - **MUFG Intime:** the company dropdown comes from `IPO.aspx/GetDetails`. Results come from `IPO.aspx/SearchOnPan`, using the AES-encrypted token the page itself generates.
 - **KFintech:** the company list is hardcoded in the site's JS bundle (`main.<hash>.js`). The bot downloads the bundle again only when the hash changes. Results come from the site's own API, with the PAN and client ID sent as headers.
 - **Bigshare, Purva, Skyline, Cameo:** the company list is the dropdown on each site's lookup page. Bigshare results come from its `Data.aspx/FetchIpodetails` endpoint; Purva and Skyline submit the page's own form (with its CSRF token) and read the result table.
@@ -143,10 +148,22 @@ Set these in `.env`, or as environment variables:
 
 ```
 bot.py              # the bot (single file, stdlib only)
+test_bot.py         # offline regression tests: python3 -m unittest -v
 install_launchd.sh  # macOS background service installer
 .env.example        # config template
 state.json          # created at runtime: watchlist, portfolio, PANs, caches (gitignored)
+CHANGELOG.md        # release notes
 ```
+
+## Development
+
+Run the offline regression tests without contacting Telegram or the registrars:
+
+```bash
+python3 -m unittest -v
+```
+
+The tests use temporary state files and leave your saved PANs and watchlist untouched.
 
 ## Privacy
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Telegram bot that pings you the moment an IPO's allotment goes live, and checks
-whether you got shares.
+"""Telegram bot that reminds you to apply for watched IPOs, alerts you when
+allotment goes live, and checks whether you got shares.
 
 Data sources:
   - Investorgain live IPO table (upcoming/open/closed IPOs, BoA dates, registrar)
@@ -17,7 +17,7 @@ Configure with TELEGRAM_BOT_TOKEN (env var or .env file next to this script).
 See HELP_TEXT below / send /help to the bot for commands.
 """
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"
 
 import difflib
 import html
@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -45,6 +45,8 @@ FAST_FROM_HOUR = int(os.environ.get("FAST_FROM_HOUR", "15"))     # on the BoA da
 EARLY_INTERVAL = 1800  # on the BoA date before FAST_FROM_HOUR (allotments rarely come out that early)
 RETRY_INTERVAL = 120  # retrying "no record yet" PANs, or /all on
 STATUS_RETRY_SECS = 3 * 3600  # keep retrying "record not found" PANs this long after allotment goes live
+IST = timezone(timedelta(hours=5, minutes=30))
+APPLICATION_REMINDER_INTERVAL = 60
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
@@ -78,7 +80,7 @@ PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 HELP_TEXT = """🤖 <b>IPO Allotment Bot</b>
 
 <b>Finding IPOs</b>
-/upcoming — upcoming, open and closed IPOs with their allotment (BoA) date and registrar
+/upcoming — upcoming, open and closed IPOs with application dates, allotment (BoA) date and registrar
 
 <b>Allotment alerts</b>
 /select &lt;name&gt; — watch an IPO, e.g. <code>/select TONBO</code>. I work out its registrar (MUFG Intime, KFintech, Bigshare, Maashitla, Purva, Skyline or Cameo) and message you the moment allotment goes live
@@ -97,6 +99,7 @@ HELP_TEXT = """🤖 <b>IPO Allotment Bot</b>
 
 When a watched IPO goes live I check your PANs automatically and tell you if you got shares.
 Once every PAN has a result, the IPO moves from /list to /portfolio.
+Watched IPOs also get an opening-day reminder at 10 AM IST and a closing-day reminder at 9 AM IST.
 
 <b>Portfolio</b>
 /portfolio — IPOs whose allotment is out, with what each PAN got
@@ -104,7 +107,7 @@ Once every PAN has a result, the IPO moves from /list to /portfolio.
 
 <b>Notifications outside Telegram</b> (optional)
 /notify — show what's on
-/notify mac on|off — macOS notification when allotment is out
+/notify mac on|off — macOS allotment alerts and application reminders
 /notify phone on|off — phone push via the free ntfy app
 /notify test — send a test notification
 
@@ -112,7 +115,7 @@ Once every PAN has a result, the IPO moves from /list to /portfolio.
 
 BOT_COMMANDS = [
     ("upcoming", "Upcoming / open / closed IPOs"),
-    ("select", "Watch an IPO: /select TONBO"),
+    ("select", "Application + allotment alerts: /select TONBO"),
     ("unselect", "Stop watching an IPO"),
     ("list", "Show watched IPOs"),
     ("status", "Did I get allotment? /status TONBO"),
@@ -212,7 +215,7 @@ _ig_cache = {"at": 0, "ipos": []}
 
 
 def fetch_ipos(max_age=600):
-    """IPOs from Investorgain: [{name, slug, status, category, open, close, boa, listing}]."""
+    """IPO calendar with display labels and ISO opening, closing and BoA dates."""
     if time.time() - _ig_cache["at"] < max_age:
         return _ig_cache["ipos"]
     rows = _rsc_json(_rsc_text(http(IG_LIST)), "reportTableData") or []
@@ -226,6 +229,8 @@ def fetch_ipos(max_age=600):
         "category": r.get("~IPO_Category", ""),
         "open": strip(r.get("Open", "")),
         "close": strip(r.get("Close", "")),
+        "open_date": r.get("~Srt_Open", ""),  # YYYY-MM-DD, including the year
+        "close_date": r.get("~Srt_Close", ""),
         "boa": r.get("~Srt_BoA_Dt", ""),  # YYYY-MM-DD
         "boa_label": strip(r.get("BoA Dt", "")),
         "listing": strip(r.get("Listing", "")),
@@ -586,13 +591,61 @@ class Telegram:
     def send(self, chat_id, text):
         for i in range(0, len(text), 4000):  # Telegram's limit is 4096 chars
             try:
-                self.call("sendMessage", chat_id=chat_id, text=text[i:i + 4000], parse_mode="HTML",
-                          disable_web_page_preview="true")
+                res = self.call("sendMessage", chat_id=chat_id, text=text[i:i + 4000], parse_mode="HTML",
+                                disable_web_page_preview="true")
+                if not res.get("ok"):
+                    log("send failed:", res.get("description", "Telegram rejected message"))
+                    return False
             except Exception as e:
                 log("send failed:", e)
+                return False
+        return True
 
 
 # ---------------------------------------------------------------- core
+
+def check_application_reminders(state, tg, now=None):
+    """Refresh watched application dates and deliver each reminder once per issue/date."""
+    pending = [w for w in state["watchlist"] if not w.get("found")]
+    if not pending or not state["owner_chat_id"]:
+        return
+    try:
+        ipos = fetch_ipos()  # shared ten-minute cache; independent of registrar polling
+    except Exception as e:
+        log("application calendar refresh failed:", e)
+        return  # don't send using dates that may have been extended
+    by_slug = {i["slug"]: i for i in ipos if i.get("slug")}
+    by_name = {norm(i["name"]): i for i in ipos}
+    now = now or datetime.now(IST)
+    today = now.date().isoformat()
+    sent = state.setdefault("application_reminders", {})
+    for w in pending:
+        ipo = by_slug.get(w.get("slug")) or by_name.get(norm(w["name"]))
+        if not ipo:
+            continue  # keywords only get reminders after an exact calendar match
+        for key in ("slug", "open_date", "close_date"):
+            w[key] = ipo.get(key, "")
+        issue_sent = sent.setdefault(w.get("slug") or norm(w["name"]), {})
+        for kind, field, hour in (("opening", "open_date", 10), ("closing", "close_date", 9)):
+            day = w.get(field)
+            if day != today or now.hour < hour or day in issue_sent.get(kind, []):
+                continue
+            if kind == "opening":
+                title = "🔔 IPO applications open today!"
+                body = "You can now apply through your broker or bank."
+                if w.get("close_date"):
+                    body += f" Applications close on {w['close_date']}."
+            else:
+                title = "⏰ Last day to apply!"
+                body = "Remember to apply today if you haven't already 🙂"
+            url = IG_BASE + w["slug"] if w.get("slug") else IG_LIST
+            msg = f"{title}\n\n<b>{esc(w['name'])}</b>\n{esc(body)}\n{esc(url)}"
+            if tg.send(state["owner_chat_id"], msg):
+                issue_sent.setdefault(kind, []).append(day)
+                save_state(state)  # survive a restart without repeating delivered reminders
+                push(state, f"{title} {w['name']}", body, url)
+    save_state(state)
+
 
 def no_lookup_line(reg):
     return (f"{reg}'s lookup needs a captcha, so I can't check PANs there. "
@@ -810,7 +863,9 @@ def cmd_select(state, tg, chat_id, arg):
         ipo = matches[0]
         reg_full = fetch_registrar(state, ipo["slug"])
         item = {"name": ipo["name"], "registrar": registrar_key(reg_full),
-                "registrar_full": reg_full, "boa": ipo["boa"], "found": None}
+                "registrar_full": reg_full, "boa": ipo["boa"], "found": None,
+                "slug": ipo["slug"], "open_date": ipo.get("open_date", ""),
+                "close_date": ipo.get("close_date", "")}
     else:  # not on the calendar: fall back to watching a raw keyword on both registrars
         item = {"name": arg, "registrar": None, "registrar_full": None, "boa": None, "found": None}
 
@@ -827,6 +882,9 @@ def cmd_select(state, tg, chat_id, arg):
     if item["registrar"]:
         msg = (f"👀 Watching <b>{esc(item['name'])}</b>\nRegistrar: {item['registrar']}\n"
                f"Allotment expected: {esc(item['boa'] or '?')}")
+        if item.get("open_date") and item.get("close_date"):
+            msg += (f"\nApplications: {esc(item['open_date'])}–{esc(item['close_date'])}"
+                    "\nI'll remind you on opening day at 10 AM IST and closing day at 9 AM IST.")
     else:
         msg = (f"👀 Watching for “{esc(item['name'])}” on every registrar I support "
                f"(it isn't on the IPO calendar, so I'll match the name as-is).")
@@ -835,6 +893,7 @@ def cmd_select(state, tg, chat_id, arg):
     elif not state["pans"]:
         msg += "\n\nTip: add your PAN with /pan so I can tell you if you got shares."
     tg.send(chat_id, msg)
+    check_application_reminders(state, tg)
     check_registrars(state, tg)
     if not item["found"]:
         tg.send(chat_id, "Not out yet. I'll message you the moment it is.")
@@ -987,13 +1046,13 @@ def cmd_notify(state, tg, chat_id, arg):
     if parts == ["test"]:
         if not (n.get("mac") or n.get("phone")):
             return tg.send(chat_id, "Nothing to test: turn one on with /notify mac on or /notify phone on.")
-        push(state, "🧪 IPO Allotment Bot", "Test notification. Allotment alerts will look like this.")
+        push(state, "🧪 IPO Allotment Bot", "Test notification for allotment alerts and application reminders.")
         return tg.send(chat_id, "Sent a test notification.")
     if len(parts) != 2 or parts[0] not in ("mac", "phone") or parts[1] not in ("on", "off"):
         mac = "on" if n.get("mac") else "off"
         phone = "on" if n.get("phone") else "off"
         return tg.send(chat_id, f"<b>Notifications outside Telegram</b>\nMac: {mac}\nPhone: {phone}\n\n"
-                                "Only sent when an allotment is out.\n"
+                                "Allotment alerts and IPO application reminders.\n"
                                 "/notify mac on|off · /notify phone on|off · /notify test")
     device, on = parts[0], parts[1] == "on"
 
@@ -1101,7 +1160,14 @@ def main():
     log(f"Bot running. Watching: {[w['name'] for w in state['watchlist']]}")
 
     next_check = 0
+    next_reminder = 0
     while True:
+        if time.time() >= next_reminder:
+            try:
+                check_application_reminders(state, tg)
+            except Exception as e:
+                log("application reminder error:", e)
+            next_reminder = time.time() + APPLICATION_REMINDER_INTERVAL
         if time.time() >= next_check:
             try:
                 check_registrars(state, tg)
@@ -1110,7 +1176,7 @@ def main():
             next_check = next_check_at(state)
             log("next check:", datetime.fromtimestamp(next_check).strftime("%a %d %b %H:%M:%S"))
         try:
-            wait = max(1, min(25, int(next_check - time.time())))
+            wait = max(1, min(25, int(min(next_check, next_reminder) - time.time())))
             res = tg.call("getUpdates", offset=state["tg_offset"], timeout=wait)
             for upd in res.get("result", []):
                 state["tg_offset"] = upd["update_id"] + 1
