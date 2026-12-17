@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 — 2026-12-17
+
+- Fix registrars showing as "Unknown" for new IPOs: Investorgain's calendar now links each IPO's `/gmp/` page, which no longer carries the registrar, so the lookup reads the matching `/ipo/` page first and falls back to the old one.
+- Show each watched IPO's application dates in `/list`.
+- Ignore rotated bot logs (`bot.log*`).
+
 ## 1.4.0 — 2026-10-26
 
 - Add application reminders for watched IPOs: opening day at 10 AM IST and closing day at 9 AM IST.

@@ -244,8 +244,21 @@ def fetch_registrar(state, slug):
     cache = state.setdefault("registrar_cache", {})
     if slug in cache:
         return cache[slug]
-    info = _rsc_json(_rsc_text(http(IG_BASE + slug)), "registrarInfo") or []
-    name = info[0].get("registrar_name", "").strip() if info else ""
+    # The calendar links each IPO's /gmp/ page, which no longer carries the
+    # registrar; the matching /ipo/ page does.
+    paths = [slug]
+    if slug.startswith("/gmp/"):
+        paths.insert(0, "/ipo/" + slug[len("/gmp/"):])
+    name = ""
+    for path in paths:
+        try:
+            info = _rsc_json(_rsc_text(http(IG_BASE + path)), "registrarInfo") or []
+        except Exception as e:
+            log("registrar page failed:", path, e)
+            continue
+        name = info[0].get("registrar_name", "").strip() if info else ""
+        if name:
+            break
     if name:
         cache[slug] = name
     return name or "Unknown"
@@ -915,7 +928,10 @@ def cmd_list(state, tg, chat_id, arg):
     lines = []
     for w in state["watchlist"]:
         st = f"✅ out on {w['found']['registrar']}" if w.get("found") else f"⏳ expected {w.get('boa') or '?'}"
-        lines.append(f"• <b>{esc(w['name'])}</b> ({w.get('registrar') or 'all registrars'}) — {st}")
+        line = f"• <b>{esc(w['name'])}</b> ({w.get('registrar') or 'all registrars'}) — {st}"
+        if w.get("open_date") and w.get("close_date"):
+            line += f"\n   Applications: {esc(w['open_date'])}–{esc(w['close_date'])}"
+        lines.append(line)
     tg.send(chat_id, "<b>Watching</b>\n" + "\n".join(lines)
             + ("\n\nAlso alerting on IPOs you haven't selected (/all off to stop)." if state["notify_all"]
                else "\n\nOnly alerting on the IPOs above (/all on to also get every other IPO)."))

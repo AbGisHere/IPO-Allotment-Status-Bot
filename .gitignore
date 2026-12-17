@@ -2,7 +2,7 @@
 .env
 state.json
 state.tmp
-bot.log
+bot.log*
 
 # Python
 __pycache__/
