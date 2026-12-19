@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2 — 2026-12-19
+
+- Fix the launchd service failing to start (exit 78, EX_CONFIG): `install_launchd.sh` now runs the bot from your home folder and logs to `~/Library/Logs/telegram/ipo-allotment-bot.log`, since macOS stops launchd from opening a log or working folder inside `~/Documents`.
+
 ## 1.4.1 — 2026-12-17
 
 - Fix registrars showing as "Unknown" for new IPOs: Investorgain's calendar now links each IPO's `/gmp/` page, which no longer carries the registrar, so the lookup reads the matching `/ipo/` page first and falls back to the old one.

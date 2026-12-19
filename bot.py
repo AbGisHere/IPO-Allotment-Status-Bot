@@ -17,7 +17,7 @@ Configure with TELEGRAM_BOT_TOKEN (env var or .env file next to this script).
 See HELP_TEXT below / send /help to the bot for commands.
 """
 
-__version__ = "1.4.0"
+__version__ = "1.4.2"
 
 import difflib
 import html

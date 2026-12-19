@@ -56,7 +56,7 @@ To run it in the background on macOS (it auto-starts on login and restarts if it
 
 ```bash
 ./install_launchd.sh
-# logs:  tail -f bot.log
+# logs:  tail -f ~/Library/Logs/telegram/ipo-allotment-bot.log
 # restart after updating: launchctl kickstart -k gui/$(id -u)/com.ipoallotmentbot
 # stop:  launchctl bootout gui/$(id -u)/com.ipoallotmentbot
 ```
